@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build L4D2HatFix.xex, a DashLaunch plugin (system DLL at 0x91C80000).
+# Build L4D2HatFix.xex, a DashLaunch plugin (system DLL at 0x91600000).
 #
 # Needs Python 3 and Zig 0.15.2. Zig is taken from $ZIG, else from the `ziglang` Python package
 # (pip install ziglang==0.15.2), else from PATH.
@@ -26,5 +26,5 @@ target=(-target powerpc-freestanding-none -mcpu=ppc)
 "${zig[@]}" cc "${target[@]}" -nostdlib -static \
     "-Wl,-T,$root/src/plugin.ld,--entry=hatfix_entry_bridge" \
     "$out/hatfix.o" "$out/entry.o" -o "$out/hatfix.elf"
-python3 -B -I -S "$root/tools/elf2xex/elf2xex.py" --dll 0x91C80000 "$out/hatfix.elf" "$out/L4D2HatFix.xex"
+python3 -B -I -S "$root/tools/elf2xex/elf2xex.py" --dll 0x91600000 "$out/hatfix.elf" "$out/L4D2HatFix.xex"
 echo "Built $out/L4D2HatFix.xex"

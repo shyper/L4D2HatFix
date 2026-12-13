@@ -26,8 +26,34 @@
     XBOX_ENTRY hatfix_entry_bridge, hatfix_entry
     XBOX_ENTRY hatfix_worker_entry, thread_start
 
+    # NtCreateFile takes its ninth argument in the Xbox ABI's parameter area at 0x54(r1)
+    # (as L4D2's own engine_360.dll passes it): FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT.
+    .globl create_log_file
+create_log_file:
+    mflr 12
+    stwu 1, -128(1)
+    stw 12, 120(1)
+    mfcr 12
+    stw 12, 116(1)
+    li 11, 0
+    stw 11, 0x50(1)
+    li 11, 0x60
+    stw 11, 0x54(1)
+    bl .Lthunk_NtCreateFile
+    lwz 12, 116(1)
+    mtcrf 255, 12
+    lwz 12, 120(1)
+    mtlr 12
+    addi 1, 1, 128
+    blr
+
+    # Every kernel call goes through a 128-byte frame (the callee may spill r3-r10 into 0x10-0x4F of it) and keeps
+    # the condition register, which the kernel's convention does not preserve but the compiler's does (cr2-cr4).
+    # The thunk holds two words the loader rewrites into "lis r11 / ori r11" and then mtctr r11 / bctr, as
+    # jessenic/xsdk's tools/gen_imports.py and docs/HARDWARE.md describe; with zeros there, the first kernel call
+    # executes an invalid instruction.
     .macro IMPORT name, ordinal, library
-    .section .data.import_slots,"aw",@progbits
+    .section .rodata.import_slots,"a",@progbits
     .balign 4
 .Lslot_\name:
     .long \ordinal
@@ -39,7 +65,11 @@
     mflr 12
     stwu 1, -128(1)
     stw 12, 120(1)
+    mfcr 12
+    stw 12, 116(1)
     bl .Lthunk_\name
+    lwz 12, 116(1)
+    mtcrf 255, 12
     lwz 12, 120(1)
     mtlr 12
     addi 1, 1, 128
@@ -48,8 +78,8 @@
 .Lthunk_\name:
     .long \ordinal
     .long \ordinal
-    .long 0
-    .long 0
+    mtctr 11
+    bctr
 
     .section .xsdk.imports,"",@progbits
     .long .Lslot_\name
@@ -65,7 +95,8 @@
     IMPORT ExTerminateThread, 0x19, xboxkrnl.exe
     IMPORT KeDelayExecutionThread, 0x5a, xboxkrnl.exe
     IMPORT MmIsAddressValid, 0xbf, xboxkrnl.exe
-    IMPORT MmQueryAddressProtect, 0xc4, xboxkrnl.exe
-    IMPORT MmSetAddressProtect, 0xc7, xboxkrnl.exe
     IMPORT NtWaitForSingleObjectEx, 0xfd, xboxkrnl.exe
     IMPORT NtClose, 0xcf, xboxkrnl.exe
+    IMPORT NtCreateFile, 0xd2, xboxkrnl.exe
+    IMPORT NtWriteFile, 0xff, xboxkrnl.exe
+    IMPORT NtQueryInformationFile, 0xe8, xboxkrnl.exe

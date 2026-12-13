@@ -20,10 +20,10 @@ extern void ExTerminateThread(uint32_t);
 extern Status KeDelayExecutionThread(uint32_t, uint32_t, const int64_t *);
 extern Status NtWaitForSingleObjectEx(Handle, uint32_t, uint32_t, const int64_t *);
 extern uint8_t MmIsAddressValid(const void *);
-extern uint32_t MmQueryAddressProtect(uint32_t);
-extern void MmSetAddressProtect(void *, uint32_t, uint32_t);
 extern Status NtClose(Handle);
 extern void hatfix_worker_entry(void);
+
+#include "log.h"
 
 #define TITLE_ID 0x454108D4u
 // client_360.dll (TU6): the hat achievement's "read from TitleData" method.
@@ -31,7 +31,6 @@ extern void hatfix_worker_entry(void);
 #define PATCH_SITE (READER + 0x30u)
 #define ORIGINAL_LOAD 0x8903002Bu   // lbz r8, 0x2B(r3)
 #define PATCHED_LOAD 0x39000000u    // li  r8, 0
-#define PAGE_EXECUTE_READWRITE 0x40u
 
 static const uint32_t tu6_reader[16] = {
     0x7D8802A6, 0x9181FFF8, 0xFBE1FFF0, 0x9421FFA0, 0x81440000, 0x7C8B2378, 0x7C7F1B78, 0x38800001,
@@ -61,18 +60,13 @@ static uint32_t site_state(void)
     return SITE_OTHER;
 }
 
-static int write_word(volatile uint32_t *address, uint32_t value)
+// A plain store, as other DashLaunch plugins patch title code on RGH/JTAG consoles, then the
+// data cache line is written back and the instruction cache line invalidated.
+static void write_word(volatile uint32_t *address, uint32_t value)
 {
-    uint32_t protection = MmQueryAddressProtect((uint32_t)(uintptr_t)address);
-    if (!protection)
-        return 0;
-    void *page = (void *)((uintptr_t)address & ~(uintptr_t)0xFFF);
-    MmSetAddressProtect(page, 0x1000, PAGE_EXECUTE_READWRITE);
     *address = value;
     __asm__ volatile("dcbst 0,%0\n\tsync\n\ticbi 0,%0\n\tsync\n\tisync"
                      : : "r"(address) : "memory");
-    MmSetAddressProtect(page, 0x1000, protection);
-    return *address == value;
 }
 
 static void sleep_ms(uint32_t ms)
@@ -81,41 +75,44 @@ static void sleep_ms(uint32_t ms)
     KeDelayExecutionThread(1, 0, &interval);
 }
 
+// "Patched #n", with n counting the patches since the console started.
+static void log_patch(uint32_t count)
+{
+    // Static, so the compiler copies no template (and needs no memcpy); only this thread uses it.
+    static char line[] = "L4D2 TU6 found: hat counter read disabled (patch #00000).\r\n";
+    char *digit = line + 50;
+    for (int i = 4; i >= 0; --i, count /= 10)
+        digit[i] = (char)('0' + count % 10);
+    log_line(line);
+}
+
+// While L4D2 runs, the patch site is checked every 10 ms and patched whenever it holds the
+// original instruction. That also covers a loader that writes the page again after the first
+// patch, and the title restarting under the same title ID. With another build, the check slows
+// down to every 500 ms after about 30 s.
 static uint32_t hatfix_thread(void *unused)
 {
     (void)unused;
-    // 0 = game not running, 1 = waiting for client_360.dll, 2 = done for this run.
-    uint32_t phase = 0;
-    uint32_t mismatches = 0;
+    uint32_t others = 0;
+    uint32_t patches = 0;
+    int reported_other = 0;
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
         if (XamGetCurrentTitleId() != TITLE_ID) {
-            phase = 0;
+            others = 0;
             sleep_ms(500);
             continue;
         }
-        if (phase == 0) {
-            phase = 1;
-            mismatches = 0;
+        uint32_t state = site_state();
+        if (state == SITE_ORIGINAL) {
+            write_word((volatile uint32_t *)PATCH_SITE, PATCHED_LOAD);
+            // Logged only after the patch, so a slow disk can never delay it.
+            log_patch(++patches);
         }
-        if (phase == 1) {
-            switch (site_state()) {
-            case SITE_ABSENT:
-                break;
-            case SITE_ORIGINAL:
-                write_word((volatile uint32_t *)PATCH_SITE, PATCHED_LOAD);
-                phase = 2;
-                break;
-            case SITE_PATCHED:
-                phase = 2;
-                break;
-            default:
-                // The module may still be loading: retry for about 30 s before giving up.
-                if (++mismatches == 3000)
-                    phase = 2;
-                break;
-            }
+        if (state == SITE_OTHER && others < 3000 && ++others == 3000 && !reported_other) {
+            reported_other = 1;
+            log_line("L4D2 started, but not the expected TU6 build. Nothing changed.\r\n");
         }
-        sleep_ms(phase == 1 ? 10 : 500);
+        sleep_ms(others >= 3000 ? 500 : 10);
     }
     return 0;
 }
@@ -130,8 +127,12 @@ uint32_t hatfix_entry(Handle module, uint32_t reason, void *reserved)
     (void)module;
     (void)reserved;
     if (reason == 1 && !worker) {
+        // One line per boot: shows that DashLaunch loaded the plugin.
+        start_log("L4D2HatFix 1.0.1 loaded.\r\n");
         __atomic_store_n(&stopping, 0, __ATOMIC_RELEASE);
-        if (ExCreateThread(&worker, 65536, 0, hatfix_worker_entry, hatfix_thread, 0, 2) < 0)
+        // A system thread (2) pinned to hardware thread 2: unpinned, a system thread created from a DLL's entry
+        // point is never scheduled (Xbox360-Series-Controllers-Native, docs/INTERNALS.md; jessenic/xsdk src/plugin.c).
+        if (ExCreateThread(&worker, 65536, 0, hatfix_worker_entry, hatfix_thread, 0, 0x2u | (1u << 2) << 24) < 0)
             worker = 0;
     } else if (reason == 0 && worker) {
         __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
