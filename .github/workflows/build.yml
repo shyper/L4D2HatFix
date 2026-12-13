@@ -1,0 +1,61 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Zig 0.15.2
+        run: python -m pip install ziglang==0.15.2
+
+      - name: Build L4D2HatFix.xex
+        run: ./build.sh
+
+      - name: Checksum
+        working-directory: build
+        run: |
+          sha256sum L4D2HatFix.xex | tee L4D2HatFix.xex.sha256
+          echo "### L4D2HatFix.xex" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat L4D2HatFix.xex.sha256 >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L4D2HatFix
+          path: |
+            build/L4D2HatFix.xex
+            build/L4D2HatFix.xex.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: L4D2HatFix
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            L4D2HatFix.xex
+            L4D2HatFix.xex.sha256
